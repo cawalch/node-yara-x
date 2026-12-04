@@ -496,7 +496,7 @@ jobs:
       - name: Install cosign
         # Keyless Sigstore signing via the GitHub OIDC token (id-token: write).
         # Used to sign the native .node artifacts attached to the release.
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign and attach release assets
         # Attach the native .node binaries to the GitHub release and sign each
         # one keyless with Sigstore (producing a .sigstore bundle). This is what
