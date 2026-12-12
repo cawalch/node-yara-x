@@ -9,12 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- See docs/release-process.md for how this section is promoted. -->
 
+## [0.15.0]
+
+### Upgrade notes
+- **Recompile cached rules from source.** The YARA-X 1.25.0 engine changes the serialized-rule format from 12 to 14. Blobs written by v0.14.0 cannot be loaded by v0.15.0. Use `rulesFormatInfo()` to identify the format, invalidate cached blobs, and rerun representative match checks after recompiling.
+
 ### Changed
 - **YARA-X 1.25.0** (was 1.23.0) (#313). Two upstream releases land: 1.24.0 (2026-11-20) and 1.25.0 (2026-11-26).
-  - **Serialized blobs must be recompiled.** 1.25 replaced the blob format's serializer (`bincode` → `postcard`), so blobs stored with an earlier release will not `deserialize()` here — `rulesFormatInfo()` reports the mismatch up front. Blobs always required matching versions; this release changes the format, not just the version string.
   - Rule behavior changed, per upstream fixes: `0 of them` and contiguous `0 of (...)` no longer match when some of the listed patterns do match (#848 semantics), and heavily masked or atom-heavy rules can now fail compilation with `E049` (`TooManyAtoms`). Upstream also lowered its parser nesting limits; measured through this binding a 120-level nested condition still compiles, so treat that as hardening, not a new rejection rule. Rule sets that compiled before may need editing.
   - Security and stability fixes you get for free, several in this binding's usage patterns: memory corruption when one Scanner is used sequentially across OS threads (#907 — the batch thread pool), out-of-bounds matches and panics on truncated `base64wide` input, regex correctness fixes (`wide` patterns, newlines, alternation priority), `include` directives restricted against path traversal, parser backtracking fixes, Authenticode/DSA verification panics.
-  - `wasmtime` stays at 48.0.10 (no supply-chain delta), and the `rsa 0.10.0-rc.19` cargo-deny ignore was dropped because yara-x now uses rsa stable, which the advisory already lists as patched.
+  - YARA-X now uses stable `rsa` 0.10.0, so the prior cargo-deny exception is no longer needed.
+- Updated Wasmtime to 48.0.12 to pick up security fixes, updated serde_json to 1.0.157, and replaced yanked crate versions (#325, #332). The supply-chain audit policy is unchanged.
+- Updated the N-API Rust bindings and generated loader (#326, #323).
+- Updated walkdir to 3.1.1, @types/node to 26.6.12, and the pinned GitHub Actions dependencies (#329, #330, #331).
+- Release builds and npm publishing now use the verified GitHub tag and commit; both the root and native packages use the same dist-tag (#327).
 
 ## [0.14.0] - 2026-11-27
 
