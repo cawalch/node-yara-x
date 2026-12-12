@@ -47,7 +47,6 @@ jobs:
       build_matrix: ${{ steps.set-matrix.outputs.build_matrix }}
       test_matrix: ${{ steps.set-matrix.outputs.test_matrix }}
       src: ${{ steps.diff.outputs.src }}
-      source_sha: ${{ steps.release-plan.outputs.source_sha }}
       release_tag: ${{ steps.release-plan.outputs.release_tag }}
       release_id: ${{ steps.release-plan.outputs.release_id }}
       npm_tag: ${{ steps.release-plan.outputs.npm_tag }}
@@ -57,6 +56,9 @@ jobs:
           fetch-depth: 0
       - name: Test release planning without publishing
         run: node --test __test__/release-plan.spec.mjs
+      # Downstream jobs use checkout's default event commit. The release
+      # planner verifies that commit against the remote tag; it never supplies
+      # a checkout ref to another job.
       - name: Resolve verified source and release metadata
         id: release-plan
         env:
@@ -182,8 +184,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.setup.outputs.source_sha }}
       - name: setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -212,8 +212,6 @@ jobs:
     runs-on: ${{ matrix.settings.host }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.setup.outputs.source_sha }}
       - name: Configure Windows Defender exclusions
         if: runner.os == 'Windows'
         shell: pwsh
@@ -287,8 +285,6 @@ jobs:
     runs-on: ${{ matrix.settings.host }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.setup.outputs.source_sha }}
       - name: Setup node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -318,8 +314,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.setup.outputs.source_sha }}
       - name: Setup node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -344,7 +338,11 @@ jobs:
   publish:
     name: Publish
     runs-on: ubuntu-latest
-    if: github.repository == 'cawalch/node-yara-x' && needs.setup.outputs.release_tag != ''
+    if: |
+      github.repository == 'cawalch/node-yara-x' && github.ref_type == 'tag' &&
+      (github.event_name == 'release' ||
+        (github.event_name == 'workflow_dispatch' && inputs.expected_release_sha != '')) &&
+      needs.setup.outputs.release_tag != ''
     environment: main
     concurrency:
       group: publish-${{ needs.setup.outputs.release_tag }}
@@ -360,8 +358,6 @@ jobs:
       - runtimes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.setup.outputs.source_sha }}
       - name: setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
