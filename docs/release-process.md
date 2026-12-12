@@ -13,7 +13,7 @@ The `Prepare Release` workflow runs monthly and can also be started manually. It
 
 The workflow does not publish to npm.
 
-The release PR intentionally does not update root `optionalDependencies` to the future version. Those platform packages do not exist on npm until the release job publishes them, and pointing to unpublished optional packages would break frozen lockfile installs. `napi prepublish` synchronizes `optionalDependencies`, generated package metadata, and native package versions during the trusted publish job before npm packs the release.
+The release PR intentionally does not update root `optionalDependencies` to the future version. Those platform packages do not exist on npm until the release job publishes them, and pointing to unpublished optional packages would break frozen lockfile installs. The trusted publish job regenerates native package metadata, publishes the platform packages first, and then updates the root package’s `optionalDependencies` before packing it. It skips npm lifecycle scripts to avoid creating a second GitHub release.
 
 ## Changelog
 
@@ -21,9 +21,15 @@ The release PR intentionally does not update root `optionalDependencies` to the 
 
 ## Publishing
 
-After the release PR is reviewed and merged, run the `Create Release` workflow from `main`. It creates the matching GitHub release for the version in `package.json`.
+After the release PR is reviewed and merged, run `Create Release` from `main`. It tags the exact commit selected by the dispatch and starts `CI.yml` on that tag. It does not rely on a release event: GitHub suppresses ordinary workflow triggers for releases created by the workflow token.
 
-The existing CI release workflow publishes to npm only after GitHub emits the release `published` event. Publishing uses npm Trusted Publishing and provenance; no long-lived npm publish token is required.
+For a maintainer-created GitHub release, the `published` event can trigger CI directly. To retry publication manually, dispatch `CI.yml` on the release **tag**, not `main`, passing the full commit SHA as `expected_release_sha`. For example:
+
+```sh
+gh workflow run CI.yml --ref "vX.Y.Z" -f expected_release_sha="<full-tagged-commit-sha>"
+```
+
+A manual dispatch without that input runs CI only. Before building or publishing, CI checks the event commit against the remote tag, the tagged manifest version, and the published GitHub release record. All build and publish jobs check out that verified commit. The GitHub release determines the npm dist-tag for every platform package and the root: `next` for a prerelease, `latest` otherwise. If identity or dist-tag changes after build planning, publishing stops. Publishing uses npm Trusted Publishing and provenance; no long-lived npm publish token is required.
 
 ## Platform package licenses
 
@@ -62,7 +68,7 @@ npm stage approve <id>     # approve with 2FA to publish the real version
 
 Afterwards add a trusted publisher for the new package name (package settings → Trusted publishing) and **select "allow npm publish"**. Configurations created after September 3 2026 default to staged-only and this workflow uses direct `npm publish`. New configurations must complete a first successful publish within 48 hours or they expire.
 
-The publish job checks for this case before it publishes anything and refuses to publish, naming the packages and the commands above, rather than publishing some platform packages and then stopping partway through. To attempt it anyway (for example to test whether a trusted publisher configuration was accepted for a name that is not on the registry yet), dispatch the `CI` workflow on `main` with `allow_new_platform_packages` set to true.
+The publish job checks for this case before it publishes anything and refuses to publish, naming the packages and the commands above, rather than publishing some platform packages and then stopping partway through. To attempt it anyway (for example to test whether a trusted publisher configuration was accepted for a name that is not on the registry yet), retry the `CI` workflow on the verified release tag with `expected_release_sha` set and `allow_new_platform_packages` set to true.
 
 The same applies when renaming a package: a package name that has never existed cannot be published by OIDC.
 

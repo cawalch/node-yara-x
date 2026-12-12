@@ -22,7 +22,7 @@ jobs:
   create-release:
     name: Create GitHub release
     runs-on: ubuntu-latest
-    if: github.repository == 'cawalch/node-yara-x'
+    if: github.repository == 'cawalch/node-yara-x' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
       actions: write
@@ -30,15 +30,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: main
-      - name: Create release
+          ref: ${{ github.sha }}
+      - name: Create release and dispatch pinned CI
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ github.event.inputs.prerelease || 'false' }}
           RELEASE_NOTES: ${{ github.event.inputs.notes }}
         run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          test "$commit" = "$GITHUB_SHA"
           version=$(node -p "require('./package.json').version")
           tag="v${version}"
+          if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a numeric release version, got $tag."
+            exit 1
+          fi
 
           if git rev-parse --verify --quiet "refs/tags/${tag}" >/dev/null; then
             echo "Tag ${tag} already exists."
@@ -47,7 +54,7 @@ jobs:
 
           args=(
             "$tag"
-            --target main
+            --target "$commit"
             --title "$tag"
           )
 
@@ -62,26 +69,10 @@ jobs:
           fi
 
           gh release create "${args[@]}"
-      - name: Ensure publish pipeline triggers
-        # The `release: [published]` event is occasionally dropped by GitHub
-        # (observed once for v0.7.1 — the tag existed but no release-event CI
-        # run spawned). Poll briefly for the release-event CI run on the new
-        # tag; if it never appears, dispatch CI.yml manually. Its publish job
-        # accepts workflow_dispatch on main, and the publish steps skip
-        # versions that already exist on npm, so a late event cannot
-        # double-publish.
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(node -p "require('./package.json').version")
-          tag="v${version}"
-          for i in $(seq 1 18); do
-            run_id=$(gh run list --workflow CI.yml --event release --branch "$tag" --json databaseId --jq '.[0].databaseId // empty')
-            if [[ -n "$run_id" ]]; then
-              echo "Release-event CI run $run_id found for $tag."
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "No release-event CI run within 180s; dispatching CI.yml on main."
-          gh workflow run CI.yml --ref main
+
+          # GITHUB_TOKEN-created releases don't start ordinary event workflows.
+          # Dispatch the workflow from the release tag so its event SHA and
+          # artifact provenance also name the tagged commit, not moving main.
+          git fetch --no-tags origin "refs/tags/$tag"
+          test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$commit"
+          gh workflow run CI.yml --ref "$tag" -f expected_release_sha="$commit"

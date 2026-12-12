@@ -10,6 +10,10 @@ permissions:
 "on":
   workflow_dispatch:
     inputs:
+      expected_release_sha:
+        description: Full tagged commit SHA (required for a publish retry; blank runs CI only)
+        required: false
+        type: string
       allow_new_platform_packages:
         description: Publish even if a platform package does not exist on npm yet
         required: false
@@ -35,7 +39,7 @@ permissions:
     types: [published]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 jobs:
   setup:
     runs-on: ubuntu-latest
@@ -43,10 +47,22 @@ jobs:
       build_matrix: ${{ steps.set-matrix.outputs.build_matrix }}
       test_matrix: ${{ steps.set-matrix.outputs.test_matrix }}
       src: ${{ steps.diff.outputs.src }}
+      source_sha: ${{ steps.release-plan.outputs.source_sha }}
+      release_tag: ${{ steps.release-plan.outputs.release_tag }}
+      release_id: ${{ steps.release-plan.outputs.release_id }}
+      npm_tag: ${{ steps.release-plan.outputs.npm_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Test release planning without publishing
+        run: node --test __test__/release-plan.spec.mjs
+      - name: Resolve verified source and release metadata
+        id: release-plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+        run: node scripts/release-plan.mjs
       - name: Verify platform package licenses
         # Each platform package ships a LICENSE file that npm includes regardless
         # of the "files" array. Fail the pull request if those files are missing
@@ -156,6 +172,7 @@ jobs:
           echo "test_matrix={\"settings\":$TEST_MATRIX,\"node\":$NODE_VERSIONS}" >> $GITHUB_OUTPUT
   typecheck:
     name: Typecheck declarations
+    needs: setup
     # Runs on every pull request, independent of the build matrix and the
     # native binary: `tsc` only needs index.d.ts and its fixture. This is the
     # gate that catches a declaration naming a type that does not exist (which
@@ -165,6 +182,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.source_sha }}
       - name: setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -193,6 +212,8 @@ jobs:
     runs-on: ${{ matrix.settings.host }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.source_sha }}
       - name: Configure Windows Defender exclusions
         if: runner.os == 'Windows'
         shell: pwsh
@@ -266,6 +287,8 @@ jobs:
     runs-on: ${{ matrix.settings.host }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.source_sha }}
       - name: Setup node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -295,6 +318,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.source_sha }}
       - name: Setup node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
@@ -319,18 +344,24 @@ jobs:
   publish:
     name: Publish
     runs-on: ubuntu-latest
-    if: |
-      github.event_name == 'release' ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.repository == 'cawalch/node-yara-x' && needs.setup.outputs.release_tag != ''
     environment: main
+    concurrency:
+      group: publish-${{ needs.setup.outputs.release_tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
     needs:
+      - setup
+      - typecheck
       - build
       - test-bindings
+      - runtimes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup.outputs.source_sha }}
       - name: setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -428,16 +459,30 @@ jobs:
           fi
 
           echo "Platform package preflight complete."
+      - name: Confirm release metadata has not changed since the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RELEASE_SHA: ${{ inputs.expected_release_sha }}
+          VERIFY_PUBLISH_PLAN: 'true'
+          VERIFIED_RELEASE_TAG: ${{ needs.setup.outputs.release_tag }}
+          VERIFIED_RELEASE_ID: ${{ needs.setup.outputs.release_id }}
+          VERIFIED_NPM_TAG: ${{ needs.setup.outputs.npm_tag }}
+        run: node scripts/release-plan.mjs
       - name: Publish platform sub-packages
         # Publish each platform-specific sub-package from ./npm/*
         # Uses OIDC trusted publishing (no NPM_TOKEN needed).
         # --ignore-scripts prevents prepublishOnly from re-running napi prepublish
         # which would attempt to re-create the GitHub release and fail with 422.
         run: |
-          TAG_ARGS=""
-          if [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
-            TAG_ARGS="--tag next"
-          fi
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          for pkg_dir in ./npm/*/; do
+            pkg_version=$(node -p "require('./${pkg_dir}package.json').version")
+            if [[ "$pkg_version" != "$version" ]]; then
+              echo "::error::Platform package $pkg_dir version $pkg_version does not match release $version."
+              exit 1
+            fi
+          done
           for pkg_dir in ./npm/*/; do
             pkg_name=$(node -p "require('./${pkg_dir}package.json').name")
             pkg_version=$(node -p "require('./${pkg_dir}package.json').version")
@@ -446,9 +491,10 @@ jobs:
               continue
             fi
             echo "Publishing $pkg_dir"
-            npm publish "$pkg_dir" $TAG_ARGS --access public --provenance --ignore-scripts
+            npm publish "$pkg_dir" --tag "$NPM_DIST_TAG" --access public --provenance --ignore-scripts
           done
         env:
+          NPM_DIST_TAG: ${{ needs.setup.outputs.npm_tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Sync optionalDependencies to current version
         # The native sub-packages were just published above. Sync the root
@@ -486,12 +532,11 @@ jobs:
           pkg_version=$(node -p "require('./package.json').version")
           if [[ "$(npm view "$pkg_name@$pkg_version" version 2>/dev/null || true)" == "$pkg_version" ]]; then
             echo "Already published: $pkg_name@$pkg_version — skipping"
-          elif [[ "${{ github.event.release.prerelease }}" == "true" ]]; then
-            npm publish --tag next --access public --provenance --ignore-scripts
           else
-            npm publish --access public --provenance --ignore-scripts
+            npm publish --tag "$NPM_DIST_TAG" --access public --provenance --ignore-scripts
           fi
         env:
+          NPM_DIST_TAG: ${{ needs.setup.outputs.npm_tag }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Install cosign
         # Keyless Sigstore signing via the GitHub OIDC token (id-token: write).
@@ -512,12 +557,6 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          VERSION=$(node -p "require('./package.json').version")
-          TAG="v${VERSION}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG does not exist; skipping release-asset signing."
-            exit 0
-          fi
           mkdir -p release-assets
           # Flatten the platform-named .node binaries into one directory.
           find npm -type f -name '*.node' -exec cp {} release-assets/ \;
@@ -534,6 +573,7 @@ jobs:
           echo "Attached $(ls release-assets/*.sigstore | wc -l | tr -d ' ') signed assets to $TAG"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.setup.outputs.release_tag }}
   # Single, always-present status for branch protection. The matrix jobs are
   # intentionally skipped when a pull request does not touch source, and a
   # skipped job never reports a status — which would leave a required check
